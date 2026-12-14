@@ -1,0 +1,19 @@
+# Python & Virtual Environment
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# PyInstaller build outputs (upload .exe qua mục GitHub Releases)
+build/
+dist/
+*.spec
+
+# Dữ liệu phát sinh cục bộ & file mẫu cá nhân (tránh đẩy nhầm thông tin riêng tư lên GitHub)
+IUH_Word_Formatter_Data/
+GitHub_Upload_Ready/
+samples/
+tools/create_chaos_from_report.py
+BAIVIET_CONFESSION_IUH.md
+*.tmp
+~$*.docx

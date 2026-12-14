@@ -1,0 +1,35 @@
+# UTF-8
+# Thông tin hiển thị trong Windows File Properties -> Details của IUH_Word_Formatter.exe
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 0, 0, 0),
+    prodvers=(1, 0, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          '040904B0',
+          [
+            StringStruct('CompanyName', 'Trai khoa X'),
+            StringStruct('FileDescription', 'IUH Word Formatter — Hỗ trợ định dạng thuyết minh Word chuẩn IUH'),
+            StringStruct('FileVersion', '1.0.0.0'),
+            StringStruct('InternalName', 'IUH_Word_Formatter'),
+            StringStruct('LegalCopyright', '© 2026 Trai khoa X — Chia sẻ miễn phí cho sinh viên IUH'),
+            StringStruct('OriginalFilename', 'IUH_Word_Formatter.exe'),
+            StringStruct('ProductName', 'IUH Word Formatter'),
+            StringStruct('ProductVersion', '1.0.0.0'),
+            StringStruct('Comments', 'Tác giả: Trai khoa X (Trường Đại học Công nghiệp TP.HCM — IUH)'),
+          ]
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
