@@ -1,0 +1,1 @@
+"""IUH Word Formatter package."""
