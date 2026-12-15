@@ -73,6 +73,14 @@ Mỗi Khoa/Viện tại IUH có thể quy định khác nhau một chút về l�
 
 ---
 
+## Presets có sẵn
+
+Thư mục `presets/` gồm các preset tham khảo cho Khoa Công nghệ Điện tử:
+- `presets/iuh_fet_tieu_luan.json` — trích từ mẫu tiểu luận môn Cơ sở Viễn thông (2021); khổ Letter.
+- `presets/iuh_fet_kltn.json` — trích thông số hiển thị trong mẫu KLTN được cung cấp; khổ A4.
+
+Hai preset đặt `verified: false` vì tài liệu mẫu không xác nhận đây là quy định hiện hành áp dụng toàn Khoa. Đối chiếu yêu cầu môn học/Khoa trước khi nộp.
+
 ## Hướng dẫn tải và sử dụng
 
 ### Cách 1: Tải bản `.exe` chạy ngay (Khuyên dùng — không cần cài Python)
