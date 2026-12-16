@@ -570,13 +570,27 @@ def inject_cover_into_document(
             if elem.tag != qn("w:sectPr"):
                 body.remove(elem)
 
+    # Kiểm tra xem body có còn nội dung sẵn không (kể cả khi first_content_elem is None)
+    has_existing_body_content = any(
+        elem.tag != qn("w:sectPr")
+        and (
+            elem.tag != qn("w:p")
+            or bool("".join(elem.itertext()).strip())
+            or elem.find(".//" + qn("w:drawing")) is not None
+            or elem.find(".//" + qn("a:blip")) is not None
+            or elem.find(".//" + qn("w:pict")) is not None
+        )
+        for elem in body
+    )
+
     # Tạo các phần tử bìa ở cuối doc (để python-docx đăng ký đúng quan hệ ảnh Logo), rồi chuyển lên đầu body
     new_elems = _append_single_cover_page(doc, config, preset, is_inner_cover=False)
     if config.include_inner_cover:
         new_elems.extend(_append_single_cover_page(doc, config, preset, is_inner_cover=True))
 
     # Gắn Next-Page Section Break mang khung viền bìa vào ngay đoạn cuối cùng của Trang bìa
-    if new_elems and first_content_elem is not None:
+    # (kể cả khi first_content_elem is None nhưng body đã có sẵn nội dung, để viền bìa không lan sang phần sau)
+    if new_elems and (first_content_elem is not None or has_existing_body_content):
         last_cover_p = new_elems[-1]
         if last_cover_p.tag == qn("w:p"):
             p_pr = last_cover_p.find(qn("w:pPr"))
@@ -588,6 +602,9 @@ def inject_cover_into_document(
                 p_pr.remove(existing_sect)
             base_sect = doc.sections[-1]._sectPr
             cover_sect = OxmlElement("w:sectPr")
+            sec_type = OxmlElement("w:type")
+            sec_type.set(qn("w:val"), "nextPage")
+            cover_sect.append(sec_type)
             for tag in ("w:pgSz", "w:pgMar"):
                 child = base_sect.find(qn(tag))
                 if child is not None:

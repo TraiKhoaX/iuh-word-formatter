@@ -292,9 +292,10 @@ def generate_messy_sample_docx(output_path: str | Path) -> Path:
 def generate_clean_fme_template(output_path: str | Path, preset: FormattingPreset) -> Path:
     """Tạo sẵn một file mẫu chuẩn FME (dùng để test tính năng 'Tự học chuẩn từ file Mẫu')."""
     temp_messy = Path(output_path).with_name("_tmp_seed.docx")
-    generate_messy_sample_docx(temp_messy)
-    opts = FormatOptions(update_fields_with_word=False)
-    format_document(temp_messy, output_path, preset, opts)
-    if temp_messy.exists():
-        temp_messy.unlink()
+    try:
+        generate_messy_sample_docx(temp_messy)
+        opts = FormatOptions(update_fields_with_word=False)
+        format_document(temp_messy, output_path, preset, opts)
+    finally:
+        temp_messy.unlink(missing_ok=True)
     return Path(output_path)

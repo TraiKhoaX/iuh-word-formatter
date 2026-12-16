@@ -45,13 +45,33 @@ BACK_MATTER_HEADINGS = (
     "PHỤ LỤC",
 )
 
-RE_CHAPTER = re.compile(r"^CHƯƠNG\s+(\d+|[IVX]+)\s*[:.\-]?\s*.*$", re.IGNORECASE)
+_TIER1_PREFIX = r"(?i:CHƯƠNG|CHAPTER)"
+_TIER2_PREFIX = r"(?i:PHẦN|CHỦ\s+ĐỀ|MỤC)"
+
+# Tầng 1 (ưu tiên): CHƯƠNG, CHAPTER (VD: Chương 1, Chương I, Chapter 1)
+RE_CHAPTER_TIER1 = re.compile(
+    rf"^{_TIER1_PREFIX}\s+(\d+|[IVX]+)\b(?:\s*(?:[:\-–—]|\.(?!\d))\s*.*|\s+.*)?$"
+)
+RE_CHAPTER_TIER1_ONLY = re.compile(rf"^{_TIER1_PREFIX}\s+(\d+|[IVX]+)\s*$")
+RE_CHAPTER_TIER1_COLON = re.compile(rf"^{_TIER1_PREFIX}\s+(\d+|[IVX]+)\s*:")
+RE_CHAPTER_TIER1_FIRST = re.compile(rf"^{_TIER1_PREFIX}\s+(1|I)\b")
+
+# Tầng 2 (dự phòng khi tài liệu không có Tầng 1): PHẦN, CHỦ ĐỀ, MỤC (VD: Phần 1, Phần I, Chủ đề 1, Mục 1)
+RE_CHAPTER_TIER2 = re.compile(
+    rf"^{_TIER2_PREFIX}\s+(\d+|[IVX]+)\b(?:\s*(?:[:\-–—]|\.(?!\d))\s*.*|\s+.*)?$"
+)
+RE_CHAPTER_TIER2_ONLY = re.compile(rf"^{_TIER2_PREFIX}\s+(\d+|[IVX]+)\s*$")
+RE_CHAPTER_TIER2_COLON = re.compile(rf"^{_TIER2_PREFIX}\s+(\d+|[IVX]+)\s*:")
+RE_CHAPTER_TIER2_FIRST = re.compile(rf"^{_TIER2_PREFIX}\s+(1|I)\b")
+
+# Giữ bí danh RE_CHAPTER (Tầng 1) để tương thích ngược
+RE_CHAPTER = RE_CHAPTER_TIER1
 RE_H3 = re.compile(r"^\d+\.\d+\.\d+\.?\s+\S+")
 RE_H2 = re.compile(r"^\d+\.\d+\.?\s+\S+")
 RE_FIG_CAPTION = re.compile(r"^Hình\s+\d+[.\-]\d+\s*[:.\-]?\s*\S*", re.IGNORECASE)
 RE_TABLE_CAPTION = re.compile(r"^Bảng\s+\d+[.\-]\d+\s*[:.\-]?\s*\S*", re.IGNORECASE)
 RE_REFERENCE = re.compile(r"^\[\d+\]\s+\S+")
-RE_TOC_LINE = re.compile(r"(\.{4,}|\t)\s*([IVX]+|\d+)\s*$")
+RE_TOC_LINE = re.compile(r"(?:(?P<leader>\.{3,}|\t)\s*|\s{3,})([IVX]+|\d+)\s*$")
 RE_EQ_NUMBER_ONLY = re.compile(r"^\(\d+\.\d+[a-z]?\)$", re.IGNORECASE)
 
 
@@ -87,37 +107,187 @@ def paragraph_is_toc_field_or_style(paragraph) -> bool:
         text = (instr.text or "").upper()
         if any(k in text for k in ("TOC", "HYPERLINK", "PAGEREF")):
             return True
-    if RE_TOC_LINE.search(paragraph.text.strip()):
+    return _is_manual_toc_line(paragraph.text.strip())
+
+
+def _is_manual_toc_line(text: str) -> bool:
+    """Nhận diện dòng mục lục gõ tay (dấu chấm dẫn / tab / nhiều khoảng trắng trước số trang)."""
+    m = RE_TOC_LINE.search(text)
+    if m is None:
+        return False
+    if m.group("leader"):
         return True
-    return False
+    # Biến thể chỉ dùng nhiều khoảng trắng: phần trước số trang phải trông như một mục tiêu đề,
+    # tránh nhận nhầm câu văn gõ thừa dấu cách (VD: "Kết quả đo được là   12") hoặc "CHƯƠNG   1"
+    entry = text[: m.start()].strip()
+    key = normalize_heading_key(entry)
+    return bool(
+        RE_CHAPTER_TIER1.match(entry)
+        or RE_CHAPTER_TIER2.match(entry)
+        or RE_H3.match(entry)
+        or RE_H2.match(entry)
+        or RE_FIG_CAPTION.match(entry)
+        or RE_TABLE_CAPTION.match(entry)
+        or key in FRONT_MATTER_HEADINGS
+        or key in BACK_MATTER_HEADINGS
+    )
 
 
 def normalize_heading_key(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip()).upper().rstrip(":.")
 
 
-def detect_document_zones(doc: Document) -> tuple[int, int]:
+def _matches_heading_tier(
+    paragraph,
+    raw: str,
+    *,
+    re_full: re.Pattern[str],
+    re_only: re.Pattern[str],
+    re_colon: re.Pattern[str],
+    max_len: int = 150,
+) -> bool:
+    """Kiểm tra đoạn văn có thực sự là tiêu đề chính thuộc một tầng (tránh câu prose nhắc tên chương/phần)."""
+    if not raw or len(raw) > max_len or not re_full.match(raw):
+        return False
+
+    style_name = (paragraph.style.name or "").lower() if paragraph.style else ""
+    is_h1_style = style_name == "heading 1"
+
+    # Chặn câu văn kết thúc bằng dấu chấm (VD: "Chương 1 trình bày tổng quan về đề tài.")
+    # trừ khi đoạn đã gắn style Heading 1 hoặc viết IN HOA toàn bộ (VD: "CHƯƠNG 1. TỔNG QUAN.")
+    if raw.endswith(".") and not (is_h1_style or raw.isupper()):
+        return False
+
+    if is_h1_style or re_only.match(raw):
+        return True
+
+    if raw.isupper() or re_colon.match(raw):
+        return True
+
+    # Tiêu đề gõ tay ngắn gọn không có dấu câu của câu văn (VD: "Chương 1 Tổng quan", "Phần 1 Mở đầu")
+    if len(raw.split()) <= 8 and not re.search(r"[,;.!?]", raw):
+        return True
+
+    non_empty_runs = [r for r in paragraph.runs if r.text.strip()]
+    style_bold = bool(paragraph.style and paragraph.style.font and paragraph.style.font.bold)
+    is_bold = bool(non_empty_runs) and all(
+        r.bold is True or (r.bold is None and style_bold) for r in non_empty_runs
+    )
+    return is_bold
+
+
+def is_chapter_heading(
+    paragraph,
+    text: str | None = None,
+    max_len: int = 150,
+    *,
+    allow_tier2: bool = False,
+) -> bool:
+    """
+    Kiểm tra đoạn văn có thực sự là tiêu đề chính (tránh nhận nhầm câu văn prose).
+    - Mặc định (`allow_tier2=False`): chỉ nhận Tầng 1 (CHƯƠNG / CHAPTER).
+    - Khi `allow_tier2=True`: nhận thêm Tầng 2 (PHẦN / CHỦ ĐỀ / MỤC).
+    """
+    raw = (paragraph.text if text is None else text).strip()
+    if _matches_heading_tier(
+        paragraph,
+        raw,
+        re_full=RE_CHAPTER_TIER1,
+        re_only=RE_CHAPTER_TIER1_ONLY,
+        re_colon=RE_CHAPTER_TIER1_COLON,
+        max_len=max_len,
+    ):
+        return True
+    if allow_tier2:
+        return _matches_heading_tier(
+            paragraph,
+            raw,
+            re_full=RE_CHAPTER_TIER2,
+            re_only=RE_CHAPTER_TIER2_ONLY,
+            re_colon=RE_CHAPTER_TIER2_COLON,
+            max_len=max_len,
+        )
+    return False
+
+
+def has_primary_chapter_headings(doc: Document) -> bool:
+    """Kiểm tra toàn tài liệu có ít nhất một tiêu đề hợp lệ thuộc Tầng 1 (CHƯƠNG / CHAPTER) không."""
+    for p in doc.paragraphs:
+        raw = p.text.strip()
+        if not raw or paragraph_is_toc_field_or_style(p):
+            continue
+        if is_chapter_heading(p, raw, max_len=150, allow_tier2=False):
+            return True
+    return False
+
+
+def detect_document_zones(
+    doc: Document,
+    *,
+    has_primary_headings: bool | None = None,
+) -> tuple[int, int]:
     """
     Xác định chỉ số đoạn (paragraph index) bắt đầu:
     - front_start_idx: Bắt đầu phần Mở đầu (LỜI MỞ ĐẦU / LỜI CẢM ƠN / MỤC LỤC...)
-    - main_start_idx: Bắt đầu phần Nội dung chính (CHƯƠNG 1...)
+    - main_start_idx: Bắt đầu phần Nội dung chính theo cơ chế 2 tầng:
+      * Nếu có tiêu đề Tầng 1 (CHƯƠNG / CHAPTER): chỉ dùng Tầng 1 (ưu tiên số 1/I).
+      * Nếu không có Tầng 1: dùng Tầng 2 (PHẦN / CHỦ ĐỀ / MỤC, ưu tiên số 1/I).
+      * Nếu vẫn không có: fallback sang đoạn đầu tiên mang style Heading 1 không thuộc FRONT_MATTER_HEADINGS.
     Trả về -1 nếu không tìm thấy.
     """
+    has_primary = (
+        has_primary_chapter_headings(doc)
+        if has_primary_headings is None
+        else has_primary_headings
+    )
+    use_tier2 = not has_primary
+
     front_start_idx = -1
     main_start_idx = -1
+    first_candidate_idx = -1
+    first_h1_style_idx = -1
+
+    re_first = RE_CHAPTER_TIER2_FIRST if use_tier2 else RE_CHAPTER_TIER1_FIRST
 
     for idx, p in enumerate(doc.paragraphs):
         raw = p.text.strip()
         if not raw or paragraph_is_toc_field_or_style(p):
             continue
         key = normalize_heading_key(raw)
-        if front_start_idx == -1 and key in FRONT_MATTER_HEADINGS:
-            front_start_idx = idx
-        if main_start_idx == -1 and RE_CHAPTER.match(raw) and len(raw) <= 140:
-            # Đảm bảo là Chương 1 (hoặc chương đầu tiên thực sự ngoài mục lục)
-            if re.match(r"^CHƯƠNG\s+(1|I)\b", raw, re.IGNORECASE) or main_start_idx == -1:
+        if key in FRONT_MATTER_HEADINGS:
+            if front_start_idx == -1:
+                front_start_idx = idx
+            continue
+
+        is_tier_match = (
+            _matches_heading_tier(
+                p,
+                raw,
+                re_full=RE_CHAPTER_TIER2,
+                re_only=RE_CHAPTER_TIER2_ONLY,
+                re_colon=RE_CHAPTER_TIER2_COLON,
+                max_len=150,
+            )
+            if use_tier2
+            else is_chapter_heading(p, raw, max_len=150, allow_tier2=False)
+        )
+        if is_tier_match:
+            if first_candidate_idx == -1:
+                first_candidate_idx = idx
+            # Ưu tiên đúng mốc số 1 / I thực sự; nếu không có sẽ fallback sang mục đầu tiên cùng tầng
+            if re_first.match(raw):
                 main_start_idx = idx
                 break
+
+        if use_tier2 and first_h1_style_idx == -1:
+            style_name = (p.style.name or "").lower() if p.style else ""
+            if style_name == "heading 1":
+                first_h1_style_idx = idx
+
+    if main_start_idx == -1:
+        main_start_idx = first_candidate_idx
+    if main_start_idx == -1 and use_tier2:
+        main_start_idx = first_h1_style_idx
 
     return front_start_idx, main_start_idx
 
@@ -128,6 +298,7 @@ def classify_paragraph(
     front_start_idx: int,
     main_start_idx: int,
     in_references: bool,
+    allow_tier2_headings: bool = False,
 ) -> str:
     """
     Phân loại vai trò của một đoạn văn trong file thuyết minh:
@@ -153,16 +324,15 @@ def classify_paragraph(
         return "empty"
     if paragraph_is_toc_field_or_style(paragraph):
         return "toc"
-    if has_eq:
-        # Đoạn chứa công thức độc lập (ngắn hoặc thuần công thức) thì bảo vệ
-        if len(text) < 40 or RE_EQ_NUMBER_ONLY.match(text):
-            return "equation"
+    # Đoạn chứa công thức độc lập (ngắn hoặc thuần công thức) thì bảo vệ
+    if has_eq and (len(text) < 40 or RE_EQ_NUMBER_ONLY.match(text)):
+        return "equation"
 
     key = normalize_heading_key(text)
     if key in FRONT_MATTER_HEADINGS or key in BACK_MATTER_HEADINGS:
         return "h1_major"
 
-    if RE_CHAPTER.match(text) and len(text) <= 150:
+    if is_chapter_heading(paragraph, text, max_len=150, allow_tier2=allow_tier2_headings):
         return "h1_chapter"
 
     if RE_FIG_CAPTION.match(text) and len(text) <= 220:
@@ -260,7 +430,11 @@ def analyze_document(file_path: str | Path, preset: FormattingPreset) -> Documen
             )
 
     # 2. Quét cấu trúc & lỗi từng đoạn văn
-    front_start_idx, main_start_idx = detect_document_zones(doc)
+    has_primary = has_primary_chapter_headings(doc)
+    allow_tier2 = not has_primary
+    front_start_idx, main_start_idx = detect_document_zones(
+        doc, has_primary_headings=has_primary
+    )
     in_references = False
 
     wrong_fonts: Counter[str] = Counter()
@@ -285,7 +459,14 @@ def analyze_document(file_path: str | Path, preset: FormattingPreset) -> Documen
         if key in ("TÀI LIỆU THAM KHẢO", "DANH MỤC TÀI LIỆU THAM KHẢO"):
             in_references = True
 
-        kind = classify_paragraph(p, idx, front_start_idx, main_start_idx, in_references)
+        kind = classify_paragraph(
+            p,
+            idx,
+            front_start_idx,
+            main_start_idx,
+            in_references,
+            allow_tier2_headings=allow_tier2,
+        )
 
         if kind == "empty":
             empty_para_count += 1
@@ -337,13 +518,14 @@ def analyze_document(file_path: str | Path, preset: FormattingPreset) -> Documen
         elif kind == "reference":
             report.detected_references += 1
 
-        # Kiểm tra font chữ trên các run có text
-        for run in p.runs:
-            if not run.text.strip():
-                continue
-            fname = get_effective_run_font(run, p)
-            if fname and fname.lower() != preset.font_name.lower():
-                wrong_fonts[fname] += 1
+        # Kiểm tra font chữ trên các run có text (bỏ qua công thức toán và mục lục)
+        if kind not in ("equation", "toc"):
+            for run in p.runs:
+                if not run.text.strip():
+                    continue
+                fname = get_effective_run_font(run, p)
+                if fname and fname.lower() != preset.font_name.lower():
+                    wrong_fonts[fname] += 1
 
         # Kiểm tra các lỗi đoạn văn nội dung (body)
         if kind == "body" and len(raw) >= 40:
@@ -355,9 +537,11 @@ def analyze_document(file_path: str | Path, preset: FormattingPreset) -> Documen
                 wrong_body_size_count += 1
 
             ls = p.paragraph_format.line_spacing
-            if ls is not None and isinstance(ls, (int, float)):
-                if abs(float(ls) - preset.body_line_spacing) > 0.12:
-                    wrong_spacing_count += 1
+            if (
+                isinstance(ls, (int, float))
+                and abs(float(ls) - preset.body_line_spacing) > 0.12
+            ):
+                wrong_spacing_count += 1
 
             if preset.body_justify and p.alignment not in (WD_ALIGN_PARAGRAPH.JUSTIFY, None):
                 unjustified_body_count += 1

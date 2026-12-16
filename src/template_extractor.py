@@ -11,7 +11,6 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 
 from src.doc_analyzer import (
-    RE_CHAPTER,
     RE_FIG_CAPTION,
     RE_H2,
     RE_H3,
@@ -19,6 +18,9 @@ from src.doc_analyzer import (
     emu_to_cm,
     get_effective_run_font,
     get_effective_run_size_pt,
+    has_primary_chapter_headings,
+    is_chapter_heading,
+    paragraph_is_toc_field_or_style,
 )
 from src.models import FormattingPreset
 
@@ -26,8 +28,8 @@ from src.models import FormattingPreset
 FACULTY_SIGNATURES: list[tuple[str, str, tuple[str, ...]]] = [
     ("Khoa Công nghệ Cơ khí (FME)", "IUH - Khoa CN Cơ khí", ("công nghệ cơ khí", "co khi", "fme")),
     ("Khoa Công nghệ Thông tin (FIT)", "IUH - Khoa CNTT", ("công nghệ thông tin", "cong nghe thong tin", "fit")),
-    ("Khoa Công nghệ Điện (FEET)", "IUH - Khoa CN Điện", ("công nghệ điện", "cong nghe dien", "feet")),
     ("Khoa Công nghệ Điện tử (FET)", "IUH - Khoa CN Điện tử", ("công nghệ điện tử", "dien tu", "fet")),
+    ("Khoa Công nghệ Điện (FEET)", "IUH - Khoa CN Điện", ("công nghệ điện", "cong nghe dien", "feet")),
     ("Khoa Công nghệ Động lực (FAET)", "IUH - Khoa CN Động lực", ("công nghệ động lực", "dong luc", "faet")),
     ("Khoa Công nghệ Nhiệt - Lạnh (FHRE)", "IUH - Khoa CN Nhiệt - Lạnh", ("nhiệt - lạnh", "nhiệt lạnh", "nhiet lanh", "nhiet-lanh", "fhre")),
     ("Khoa Công nghệ Hóa học (FCE)", "IUH - Khoa CN Hóa học", ("công nghệ hóa học", "hoa hoc", "hoahoc", "fce")),
@@ -41,7 +43,11 @@ FACULTY_SIGNATURES: list[tuple[str, str, tuple[str, ...]]] = [
     ("Khoa Khoa học Sức khỏe", "IUH - Khoa KH Sức khỏe", ("khoa học sức khỏe", "dược học")),
     ("Viện Công nghệ Sinh học và Thực phẩm (IBF)", "IUH - Viện CNSH & Thực phẩm", ("sinh học và thực phẩm", "công nghệ thực phẩm", "cnshtp", "ibf", "bfbt")),
     ("Viện Tài chính - Kế toán (FAA)", "IUH - Viện Tài chính - Kế toán", ("tài chính - kế toán", "kế toán - kiểm toán", "tai chinh ke toan", "faa", "fbf")),
-    ("Viện KHCN và Quản lý Môi trường (IESEM)", "IUH - Viện Môi trường", ("quản lý môi trường", "môi trường", "iesem")),
+    (
+        "Viện Khoa học Công nghệ và Quản lý Môi trường (IESEM)",
+        "IUH - Viện Môi trường",
+        ("khoa học công nghệ và quản lý môi trường", "quản lý môi trường", "môi trường", "iesem"),
+    ),
     ("Viện Đào tạo Quốc tế và Sau đại học (IPE)", "IUH - Viện ĐT Quốc tế & SĐH", ("đào tạo quốc tế", "sau đại học", "ipe")),
 ]
 
@@ -67,15 +73,27 @@ def _detect_faculty_from_doc(doc: Document, filename: str) -> tuple[str, str]:
     combined_lower = combined_doc_text.lower()
     fname_lower = filename.lower()
 
-    # Ưu tiên khớp chính xác tên Khoa/Viện xuất hiện ngay trong nội dung tài liệu trước, rồi mới tới tên file
-    for search_space in (combined_lower, fname_lower):
+    # Lượt 1: Chỉ so khớp các từ khóa dài (> 4 ký tự, tên tiếng Việt đầy đủ) trên toàn bộ 19 Khoa/Viện.
+    # Ưu tiên các dòng tiêu đề "KHOA ..." / "VIỆN ..." trên bìa/Header trước, để từ khóa chung chung
+    # trong nội dung (VD: "môi trường làm việc", "thời trang") không lấn át tên Khoa thật.
+    faculty_lines_lower = "\n".join(
+        t.lower() for t in sample_texts if re.match(r"^(KHOA|VIỆN)\s", t.strip(), re.IGNORECASE)
+    )
+    for search_space in (faculty_lines_lower, combined_lower, fname_lower):
+        for full_faculty, short_prefix, keywords in FACULTY_SIGNATURES:
+            for kw in keywords:
+                if len(kw) > 4 and kw in search_space:
+                    return full_faculty, short_prefix
+
+    # Lượt 2: Kiểm tra mã viết tắt 3–4 ký tự (FME, FIT, FET...) — yêu cầu khớp chữ IN HOA
+    # trong nội dung gốc hoặc trong tên file để tránh từ tiếng Anh ("fit", "feet"...) gây nhận nhầm
+    for search_space in (combined_doc_text, filename):
         for full_faculty, short_prefix, keywords in FACULTY_SIGNATURES:
             for kw in keywords:
                 if len(kw) <= 4:
-                    if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", search_space):
+                    code = kw.upper()
+                    if re.search(rf"(?<![A-Za-z0-9]){re.escape(code)}(?![A-Za-z0-9])", search_space):
                         return full_faculty, short_prefix
-                elif kw in search_space:
-                    return full_faculty, short_prefix
 
     # Nếu là Khoa/Viện ngoài danh sách trên nhưng trong trang bìa có dòng "KHOA ..." hoặc "VIỆN ..."
     for line in sample_texts:
@@ -130,15 +148,23 @@ def extract_preset_from_docx(
         verified=True,
     )
 
-    # 1. Đọc Khổ giấy & Lề trang (ưu tiên Section cuối cùng vì thường là phần nội dung chính)
+    # 1. Đọc Khổ giấy & Lề trang (ưu tiên Section khổ đứng Portrait gần cuối nhất, tránh học nhầm Phụ lục khổ ngang)
+    main_sec = None
     if doc.sections:
-        sec = doc.sections[-1]
-        pw = emu_to_cm(sec.page_width)
-        ph = emu_to_cm(sec.page_height)
-        mt = emu_to_cm(sec.top_margin)
-        mb = emu_to_cm(sec.bottom_margin)
-        ml = emu_to_cm(sec.left_margin)
-        mr = emu_to_cm(sec.right_margin)
+        portrait_sections = [
+            s
+            for s in doc.sections
+            if s.page_height is not None
+            and s.page_width is not None
+            and s.page_height > s.page_width
+        ]
+        main_sec = portrait_sections[-1] if portrait_sections else doc.sections[-1]
+        pw = emu_to_cm(main_sec.page_width)
+        ph = emu_to_cm(main_sec.page_height)
+        mt = emu_to_cm(main_sec.top_margin)
+        mb = emu_to_cm(main_sec.bottom_margin)
+        ml = emu_to_cm(main_sec.left_margin)
+        mr = emu_to_cm(main_sec.right_margin)
         if pw and ph:
             preset.page_width_cm, preset.page_height_cm = pw, ph
         if mt is not None:
@@ -185,14 +211,18 @@ def extract_preset_from_docx(
     fig_aligns: Counter[str] = Counter()
     tbl_aligns: Counter[str] = Counter()
 
+    allow_tier2 = not has_primary_chapter_headings(doc)
+
     for p in doc.paragraphs:
         text = p.text.strip()
-        if not text:
+        if not text or paragraph_is_toc_field_or_style(p):
             continue
         style_name = (p.style.name or "").lower() if p.style else ""
 
-        # Heading 1
-        if style_name == "heading 1" or (RE_CHAPTER.match(text) and len(text) <= 140):
+        # Heading 1 (áp dụng đúng cơ chế 2 tầng: Tầng 1 CHƯƠNG/CHAPTER; dự phòng Tầng 2 PHẦN/CHỦ ĐỀ/MỤC)
+        if style_name == "heading 1" or is_chapter_heading(
+            p, text, max_len=150, allow_tier2=allow_tier2
+        ):
             for r in p.runs:
                 if r.text.strip():
                     sz = get_effective_run_size_pt(r, p)
@@ -298,9 +328,8 @@ def extract_preset_from_docx(
     )
 
     # 3. Đọc thông tin Header & Footer / kiểu đánh số trang
-    if doc.sections:
-        last_sec = doc.sections[-1]
-        hdr_texts = [p.text.strip() for p in last_sec.header.paragraphs if p.text.strip()]
+    if main_sec is not None:
+        hdr_texts = [p.text.strip() for p in main_sec.header.paragraphs if p.text.strip()]
         if hdr_texts:
             preset.enable_header = True
             parts = [t.strip() for t in re.split(r"\t+|\s{3,}", hdr_texts[0]) if t.strip()]
@@ -308,7 +337,7 @@ def extract_preset_from_docx(
             preset.header_right_text = parts[1] if len(parts) > 1 else ""
             # Kiểm tra đường kẻ dưới Header
             has_bdr = any(
-                p._p.find(".//" + qn("w:pBdr")) is not None for p in last_sec.header.paragraphs
+                p._p.find(".//" + qn("w:pBdr")) is not None for p in main_sec.header.paragraphs
             )
             preset.header_double_border = has_bdr
             notes.append(f"Header: '{preset.header_left_text}' | '{preset.header_right_text}'")
@@ -316,7 +345,7 @@ def extract_preset_from_docx(
             preset.enable_header = False
 
         # Đọc vị trí căn lề Footer
-        for p in last_sec.footer.paragraphs:
+        for p in main_sec.footer.paragraphs:
             al = _align_to_str(p.alignment)
             if al in ("right", "center"):
                 preset.page_num_align = al

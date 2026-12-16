@@ -94,7 +94,7 @@ class FormattingPreset:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "FormattingPreset":
+    def from_dict(cls, data: dict[str, Any]) -> FormattingPreset:
         valid_fields = cls.__dataclass_fields__.keys()
         filtered = {k: v for k, v in data.items() if k in valid_fields}
         return cls(**filtered)

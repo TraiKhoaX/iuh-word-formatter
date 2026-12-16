@@ -5,9 +5,11 @@ from __future__ import annotations
 import copy
 import io
 import re
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 from docx import Document
 from docx.enum.section import WD_SECTION
@@ -25,6 +27,7 @@ from src.cover_builder import (
 from src.doc_analyzer import (
     classify_paragraph,
     detect_document_zones,
+    has_primary_chapter_headings,
     normalize_heading_key,
 )
 from src.models import FormatOptions, FormatSummary, FormattingPreset
@@ -60,6 +63,17 @@ def _set_style_font_all_scripts(style, font_name: str, size_pt: float) -> None:
         r_pr.insert(0, r_fonts)
     for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
         r_fonts.set(qn(attr), font_name)
+
+
+def _transform_run_text_preserve_xml(run, transform: Callable[[str], str]) -> None:
+    """Sửa text trực tiếp trên từng node <w:t> của run, giữ nguyên w:tab, w:br, w:footnoteReference, w:drawing."""
+    for t_elem in run._r.findall(qn("w:t")):
+        if t_elem.text:
+            new_text = transform(t_elem.text)
+            if new_text != t_elem.text:
+                t_elem.text = new_text
+                if new_text != new_text.strip():
+                    t_elem.set(qn("xml:space"), "preserve")
 
 
 def _remove_paragraph(paragraph) -> None:
@@ -151,16 +165,19 @@ def _insert_section_break_before(paragraph, base_sect_pr) -> None:
     children = list(parent)
     idx_in_parent = children.index(p_elem)
 
-    # Nếu phần tử liền trước đã là một <w:p> và chưa có sectPr, gắn trực tiếp vào nó để tránh tạo trang trắng thừa
+    # Nếu phần tử liền trước đã là một <w:p>:
+    # - Nếu đã có sẵn w:sectPr thì return ngay để tránh chèn thêm đoạn ngắt section trùng lặp gây trang trắng thừa
+    # - Nếu chưa có thì gắn trực tiếp vào đoạn đó
     if idx_in_parent > 0 and children[idx_in_parent - 1].tag == qn("w:p"):
         prev_p = children[idx_in_parent - 1]
         prev_p_pr = prev_p.find(qn("w:pPr"))
         if prev_p_pr is None:
             prev_p_pr = OxmlElement("w:pPr")
             prev_p.insert(0, prev_p_pr)
-        if prev_p_pr.find(qn("w:sectPr")) is None:
-            prev_p_pr.append(sect_pr)
+        if prev_p_pr.find(qn("w:sectPr")) is not None:
             return
+        prev_p_pr.append(sect_pr)
+        return
 
     # Ngược lại (ví dụ ngay trước đó là bảng), tạo một đoạn ngắt section siêu mảnh
     break_p = OxmlElement("w:p")
@@ -292,7 +309,8 @@ def _format_table(table, preset: FormattingPreset, printable_width_cm: float, is
         if tr_pr.find(qn("w:tblHeader")) is None:
             tr_pr.append(OxmlElement("w:tblHeader"))
 
-    # Cấm cắt ngang dòng khi sang trang + chuẩn hóa font chữ bên trong ô
+    # Cấm cắt ngang dòng khi sang trang + chuẩn hóa font chữ bên trong ô (khử trùng lặp ô gộp)
+    seen_tcs: set[object] = set()
     for r_idx, row in enumerate(table.rows):
         if preset.table_prevent_row_split:
             tr_pr = row._tr.get_or_add_trPr()
@@ -300,6 +318,10 @@ def _format_table(table, preset: FormattingPreset, printable_width_cm: float, is
                 tr_pr.append(OxmlElement("w:cantSplit"))
 
         for cell in row.cells:
+            tc = cell._tc
+            if tc in seen_tcs:
+                continue
+            seen_tcs.add(tc)
             for p in cell.paragraphs:
                 p.paragraph_format.left_indent = Cm(0)
                 p.paragraph_format.right_indent = Cm(0)
@@ -397,10 +419,15 @@ def _configure_headers_and_footers(
             f"Đã chia {len(sections)} Section: Bìa (không số) → Phần mở đầu ({preset.front_page_num_format}) "
             f"→ Chương 1 ({preset.main_page_num_format}, reset từ 1)."
         )
-    elif len(sections) == 2 and has_cover and (has_main or has_front):
+    elif len(sections) == 2 and has_cover:
+        # Bìa (trống) → Nội dung (kể cả tiểu luận ngắn không có Lời mở đầu / Chương 1)
         clear_hf(sections[0])
         apply_styled_header(sections[1])
-        fmt = preset.main_page_num_format if has_main else preset.front_page_num_format
+        fmt = (
+            preset.front_page_num_format
+            if has_front and not has_main
+            else preset.main_page_num_format
+        )
         apply_page_number_footer(sections[1], fmt, start_at=1)
         logs.append(f"Đã cấu hình 2 Section: Bìa (trống) → Nội dung ({fmt}, từ 1).")
     elif len(sections) == 2 and has_front and has_main:
@@ -440,31 +467,38 @@ def update_word_fields_com(docx_path: str | Path) -> tuple[bool, str]:
         word_app.DisplayAlerts = 0  # wdAlertsNone
         doc = word_app.Documents.Open(abs_path, ReadOnly=False, AddToRecentFiles=False)
 
-        # Cập nhật tất cả TOC, TOF và Fields
-        for toc in doc.TablesOfContents:
-            toc.Update()
-        for tof in doc.TablesOfFigures:
-            tof.Update()
-        doc.Fields.Update()
-        for sec in doc.Sections:
-            sec.Headers(1).Range.Fields.Update()
-            sec.Footers(1).Range.Fields.Update()
+        # Cập nhật tất cả TOC, TOF, Fields và Header/Footer (bọc riêng từng nhóm để 1 trường lỗi không chặn doc.Save())
+        with suppress(Exception):
+            for toc in doc.TablesOfContents:
+                with suppress(Exception):
+                    toc.Update()
+
+        with suppress(Exception):
+            for tof in doc.TablesOfFigures:
+                with suppress(Exception):
+                    tof.Update()
+
+        with suppress(Exception):
+            doc.Fields.Update()
+
+        with suppress(Exception):
+            for sec in doc.Sections:
+                with suppress(Exception):
+                    sec.Headers(1).Range.Fields.Update()
+                with suppress(Exception):
+                    sec.Footers(1).Range.Fields.Update()
 
         doc.Save()
         return True, "Đã gọi Microsoft Word tự động cập nhật Mục lục, Danh mục và Số trang."
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return False, f"Không thể tự động cập nhật Mục lục qua Word ({exc}). Bạn có thể mở file và bấm Ctrl+A → F9."
     finally:
-        try:
+        with suppress(Exception):
             if doc is not None:
                 doc.Close(SaveChanges=False)
-        except Exception:
-            pass
-        try:
+        with suppress(Exception):
             if word_app is not None:
                 word_app.Quit(SaveChanges=False)
-        except Exception:
-            pass
         pythoncom.CoUninitialize()
 
 
@@ -481,7 +515,7 @@ def format_document(
     preset: FormattingPreset,
     options: FormatOptions,
     on_progress: ProgressCallback | None = None,
-    cover_config: "CoverConfig | None" = None,
+    cover_config: CoverConfig | None = None,
 ) -> FormatSummary:
     """Chạy toàn bộ quy trình định dạng file .docx và xuất ra `output_path`."""
     in_path = Path(input_path).resolve()
@@ -525,7 +559,11 @@ def format_document(
     report_progress(0.20, "Đang nhận diện Chương, Tiểu mục, Hình ảnh và Bảng biểu...")
 
     # 2. Phân loại toàn bộ các đoạn văn trước khi chỉnh sửa
-    front_start_idx, main_start_idx = detect_document_zones(doc)
+    has_primary = has_primary_chapter_headings(doc)
+    allow_tier2 = not has_primary
+    front_start_idx, main_start_idx = detect_document_zones(
+        doc, has_primary_headings=has_primary
+    )
     first_content_idx = (
         front_start_idx
         if front_start_idx != -1
@@ -541,7 +579,14 @@ def format_document(
         key = normalize_heading_key(p.text.strip())
         if key in ("TÀI LIỆU THAM KHẢO", "DANH MỤC TÀI LIỆU THAM KHẢO"):
             in_references = True
-        kind = classify_paragraph(p, idx, front_start_idx, main_start_idx, in_references)
+        kind = classify_paragraph(
+            p,
+            idx,
+            front_start_idx,
+            main_start_idx,
+            in_references,
+            allow_tier2_headings=allow_tier2,
+        )
         classifications.append((idx, kind))
 
     # Đánh dấu các đoạn mục tiêu để chèn Section Break trước khi xóa đoạn trống
@@ -579,10 +624,14 @@ def format_document(
 
         if kind == "empty":
             if options.remove_empty_paragraphs:
-                # Giữ lại các đoạn mang sẵn sectPr hoặc ngắt trang cứng
+                # Giữ lại các đoạn mang sẵn w:sectPr, ngắt trang cứng (w:br w:type="page") hoặc thẻ trường (w:fldChar)
                 p_pr = p._p.find(qn("w:pPr"))
                 has_sect = p_pr is not None and p_pr.find(qn("w:sectPr")) is not None
-                if not has_sect:
+                has_page_break = any(
+                    br.get(qn("w:type")) == "page" for br in p._p.findall(".//" + qn("w:br"))
+                )
+                has_fld_char = p._p.find(".//" + qn("w:fldChar")) is not None
+                if not (has_sect or has_page_break or has_fld_char):
                     paragraphs_to_remove.append(p)
             continue
 
@@ -629,16 +678,16 @@ def format_document(
                 p.paragraph_format.space_after = Pt(preset.h1_space_after_pt)
                 p.paragraph_format.line_spacing = 1.3
                 p.paragraph_format.keep_with_next = True
-                # Các chương/mục lớn tự sang trang mới (trừ ngay đầu section đã có Section Break)
-                is_section_anchor = (p is front_anchor_p) or (p is main_anchor_p)
-                if preset.h1_page_break_before and not is_section_anchor and idx > first_content_idx:
-                    p.paragraph_format.page_break_before = True
-                else:
-                    p.paragraph_format.page_break_before = False
+                # Các chương/mục lớn tự sang trang mới. Đầu Section cũng giữ page_break_before vì Word bỏ qua
+                # thuộc tính này khi đoạn đã nằm đầu trang (không sinh trang trắng), đồng thời vẫn đảm bảo
+                # sang trang mới khi không chèn Section Break (VD: tắt mục Header & Số trang).
+                p.paragraph_format.page_break_before = (
+                    preset.h1_page_break_before and idx > first_content_idx
+                )
 
                 for run in p.runs:
-                    if preset.h1_uppercase and run.text:
-                        run.text = run.text.upper()
+                    if preset.h1_uppercase:
+                        _transform_run_text_preserve_xml(run, str.upper)
                     _set_run_font_all_scripts(run, preset.font_name, preset.h1_font_size_pt)
                     run.bold = preset.h1_bold
                     run.italic = False
@@ -790,9 +839,8 @@ def format_document(
                 and all(r.italic for r in non_empty_runs)
             )
             for run in p.runs:
-                if run.text:
-                    # Dọn dấu cách lặp nhiều lần trong run (giữ nguyên khoảng trắng đầu/cuối từ)
-                    run.text = re.sub(r" {2,}", " ", run.text)
+                # Dọn dấu cách lặp nhiều lần trên các node w:t (giữ nguyên w:tab, w:br, w:footnoteReference, w:drawing)
+                _transform_run_text_preserve_xml(run, lambda s: re.sub(r" {2,}", " ", s))
                 _set_run_font_all_scripts(run, preset.font_name, preset.body_font_size_pt)
                 if all_bold:
                     run.bold = False
@@ -894,10 +942,14 @@ def format_document(
                 if main_anchor_p is not None and (has_cover or has_front):
                     _insert_section_break_before(main_anchor_p, base_sect_pr)
                     inserted_breaks = True
-            elif len(doc.sections) == 2 and has_cover and has_front and has_main:
-                if main_anchor_p is not None:
-                    _insert_section_break_before(main_anchor_p, base_sect_pr)
-                    inserted_breaks = True
+            elif (
+                len(doc.sections) == 2
+                and has_cover
+                and has_front
+                and main_anchor_p is not None
+            ):
+                _insert_section_break_before(main_anchor_p, base_sect_pr)
+                inserted_breaks = True
 
         if inserted_breaks:
             # Reload qua bộ nhớ đệm để python-docx nhận diện sạch toàn bộ các Section vừa tạo
@@ -921,7 +973,13 @@ def format_document(
 
     report_progress(0.85, "Đang lưu file kết quả mới...")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(str(out_path))
+    try:
+        doc.save(str(out_path))
+    except PermissionError as exc:
+        raise PermissionError(
+            f"Không thể lưu file '{out_path.name}' vì file đích đang được mở trong Microsoft Word "
+            "(hoặc bị khóa quyền ghi). Vui lòng đóng file đó trong Microsoft Word rồi thử lại."
+        ) from exc
 
     # 6. Gọi Microsoft Word cập nhật Mục lục & Số trang (nếu người dùng tick chọn)
     if options.update_fields_with_word:

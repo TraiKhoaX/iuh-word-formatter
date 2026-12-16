@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 
 from src.models import FormattingPreset
+
+logger = logging.getLogger(__name__)
 
 
 class PresetManager:
@@ -20,7 +23,8 @@ class PresetManager:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 presets.append(FormattingPreset.from_dict(data))
-            except Exception:
+            except (OSError, AttributeError, TypeError, ValueError) as exc:
+                logger.warning("Bỏ qua file preset không hợp lệ '%s': %s", path.name, exc)
                 continue
 
         # Ưu tiên đưa Preset Khoa Cơ khí (đã kiểm chứng) lên đầu danh sách

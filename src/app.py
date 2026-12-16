@@ -1,12 +1,14 @@
-"""Giao diện Desktop App (CustomTkinter) cho IUH Word Formatter - Beta v0.2."""
+"""Giao diện Desktop App (CustomTkinter) cho IUH Word Formatter - v1.1."""
 
 from __future__ import annotations
 
 import datetime
 import os
+import re
 import subprocess
 import threading
 import tkinter as tk
+from contextlib import suppress
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -30,12 +32,11 @@ from src.presets_manager import PresetManager
 from src.sample_generator import generate_clean_fme_template, generate_messy_sample_docx
 from src.template_extractor import extract_preset_from_docx
 
-
 ASSETS_DIR = get_assets_dir()
 PRESETS_DIR = get_presets_dir()
 SAMPLES_DIR = get_samples_dir()
 
-APP_VERSION = "v1.0"
+APP_VERSION = "v1.1"
 APP_AUTHOR = "Trai khoa X"
 FONT_UI = "Segoe UI"
 
@@ -53,10 +54,8 @@ class IUHWordFormatterApp(ctk.CTk):
 
         icon_file = ASSETS_DIR / "app_icon.ico"
         if icon_file.exists():
-            try:
+            with suppress(tk.TclError, OSError):
                 self.iconbitmap(str(icon_file))
-            except Exception:
-                pass
 
         self.preset_manager = PresetManager(PRESETS_DIR)
         self.presets: list[FormattingPreset] = self.preset_manager.list_presets()
@@ -1192,15 +1191,13 @@ class IUHWordFormatterApp(ctk.CTk):
     def _refresh_logo_thumbnail(self) -> None:
         logo_p = Path(self.cov_logo_path.get()) if self.cov_logo_path.get() else DEFAULT_IUH_LOGO
         if logo_p.exists():
-            try:
+            with suppress(OSError, ValueError):
                 im = Image.open(logo_p).convert("RGBA")
                 ratio = min(145 / im.width, 50 / im.height)
                 w, h = max(1, int(im.width * ratio)), max(1, int(im.height * ratio))
                 self._logo_preview_ctk = ctk.CTkImage(light_image=im, dark_image=im, size=(w, h))
                 self.logo_thumb_lbl.configure(image=self._logo_preview_ctk, text="")
                 return
-            except Exception:
-                pass
         self.logo_thumb_lbl.configure(image=None, text="Không có logo")
 
     def _choose_custom_logo(self) -> None:
@@ -1281,7 +1278,9 @@ class IUHWordFormatterApp(ctk.CTk):
 
     def _export_standalone_cover(self) -> None:
         cfg = self._collect_cover_config()
-        default_name = f"TrangBia_{cfg.faculty.replace(' ', '_')[:28]}.docx"
+        safe_faculty = re.sub(r'[<>:"/\\|?*]+', "_", cfg.faculty.strip()).replace(" ", "_")
+        safe_faculty = re.sub(r"_+", "_", safe_faculty).strip("._")[:28] or "IUH"
+        default_name = f"TrangBia_{safe_faculty}.docx"
         out_str = filedialog.asksaveasfilename(
             title="Lưu file Trang bìa chuẩn IUH (.docx)",
             initialdir=str(SAMPLES_DIR),
@@ -1293,7 +1292,7 @@ class IUHWordFormatterApp(ctk.CTk):
             return
         try:
             out_path = build_cover_docx(cfg, self.current_preset, Path(out_str))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             messagebox.showerror("Lỗi xuất Trang bìa", str(exc))
             return
         self.last_cover_file = out_path
@@ -1488,7 +1487,7 @@ class IUHWordFormatterApp(ctk.CTk):
     def _extract_and_fill_from_path(self, path: Path) -> None:
         try:
             extracted, notes = extract_preset_from_docx(path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             messagebox.showerror("Không đọc được file mẫu", f"Lỗi: {exc}")
             return
         self.current_preset = extracted
@@ -1519,17 +1518,12 @@ class IUHWordFormatterApp(ctk.CTk):
         self.status_var.set(f"Đã chọn: {self.selected_file.name} — Bấm '1. Quét & Kiểm tra lỗi' để phân tích.")
 
     def _create_and_load_messy_sample(self) -> None:
-        # Ưu tiên nạp file Máy bắn cầu lông bị lỗi nếu đã tạo sẵn, ngược lại tự sinh file test
-        chaos_path = SAMPLES_DIR / "MayBanCauLong_BiLoi_TumLum.docx"
-        if chaos_path.exists():
-            sample_path = chaos_path
-        else:
-            sample_path = SAMPLES_DIR / "Mau_ChuaDinhDang_CoLoi.docx"
-            try:
-                generate_messy_sample_docx(sample_path)
-            except Exception as exc:
-                messagebox.showerror("Lỗi tạo file test", str(exc))
-                return
+        sample_path = SAMPLES_DIR / "Mau_ChuaDinhDang_CoLoi.docx"
+        try:
+            generate_messy_sample_docx(sample_path)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Lỗi tạo file test", str(exc))
+            return
         self.selected_file = sample_path
         self.file_path_var.set(str(sample_path))
         self.status_var.set(f"Đã nạp file test: {sample_path.name}! Đang tự động quét lỗi...")
@@ -1576,7 +1570,7 @@ class IUHWordFormatterApp(ctk.CTk):
             try:
                 report = analyze_document(target, preset)
                 self.after(0, lambda: self._on_scan_complete(report))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self.after(0, lambda e=exc: self._on_worker_error("Lỗi khi quét file", e))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1597,9 +1591,11 @@ class IUHWordFormatterApp(ctk.CTk):
         lines = [
             f"FILE: {Path(report.file_path).name}",
             f"ĐỐI CHIẾU CHUẨN: {self.current_preset.name}",
-            f"CẤU TRÚC NHẬN DIỆN: {len(report.detected_chapters)} Chương | "
-            f"{report.detected_h2_count} mục cấp 2 | {report.detected_h3_count} mục cấp 3 | "
-            f"{report.image_count} hình | {report.table_count} bảng | {report.section_count} Section",
+            (
+                f"CẤU TRÚC NHẬN DIỆN: {len(report.detected_chapters)} Chương | "
+                f"{report.detected_h2_count} mục cấp 2 | {report.detected_h3_count} mục cấp 3 | "
+                f"{report.image_count} hình | {report.table_count} bảng | {report.section_count} Section"
+            ),
             "-" * 72,
             f"KẾT QUẢ KIỂM TRA ({report.error_count} lỗi nghiêm trọng, {report.warning_count} cảnh báo):",
             "",
@@ -1695,7 +1691,7 @@ class IUHWordFormatterApp(ctk.CTk):
                 )
                 post_report = analyze_document(summary.output_path, preset)
                 self.after(0, lambda: self._on_format_complete(summary, post_report))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self.after(0, lambda e=exc: self._on_worker_error("Lỗi khi định dạng file", e))
 
         threading.Thread(target=worker, daemon=True).start()

@@ -5,7 +5,7 @@
     <strong>Phần mềm miễn phí hỗ trợ sinh viên IUH kiểm tra lỗi, chuẩn hóa định dạng Word (.docx) &amp; tạo Trang bìa chuẩn cho bài thuyết minh đồ án, tiểu luận, khóa luận tốt nghiệp.</strong>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.0-153898?style=flat-square" alt="Version v1.0" />
+    <img src="https://img.shields.io/badge/Version-v1.1-153898?style=flat-square" alt="Version v1.1" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square" alt="Python 3.12" />
     <img src="https://img.shields.io/badge/License-MIT%20(Free)-16a34a?style=flat-square" alt="License MIT" />
@@ -20,6 +20,28 @@
 Mùa đồ án, tiểu luận hay khóa luận tốt nghiệp, nỗi ám ảnh lớn nhất của sinh viên không chỉ là làm nội dung mà còn là **ngồi chỉnh Word đến 2 giờ sáng**: sai lề đóng gáy, lẫn font chữ, gõ tay chương mục nên không nhảy Mục lục tự động, đánh số trang La Mã / Ả Rập bị dính nhau, hay chèn bảng nhiều cột bị gãy chữ xấu.
 
 **IUH Word Formatter** được viết bởi **Trai khoa X** để chia sẻ **miễn phí 100%** cho sinh viên Trường Đại học Công nghiệp TP.HCM (IUH) — chạy **hoàn toàn offline trên máy tính Windows**, bảo mật tuyệt đối (không upload bài làm lên mạng) và **không bao giờ sửa đè file gốc**.
+
+---
+
+## Có gì mới ở phiên bản v1.1?
+
+Cảm ơn các bạn sinh viên đã trải nghiệm v1.0 và gửi góp ý chi tiết! Bản **v1.1** tập trung nâng độ chính xác khi phân tích cấu trúc bài làm và độ an toàn khi xử lý XML Word:
+
+- **Nhận diện tiêu đề chính 2 tầng thông minh:**
+  - **Tầng 1 (ưu tiên):** `CHƯƠNG`, `CHAPTER` (`Chương 1`, `Chương I`, `Chapter 1`...). Khi bài đã có Chương/Chapter, phần mềm sẽ không nâng nhầm các mục `Phần 1...` hay `Mục 1...` nằm bên trong chương lên Heading 1.
+  - **Tầng 2 (dự phòng cho tiểu luận / báo cáo không chia Chương):** Tự động chuyển sang nhận diện `PHẦN`, `CHỦ ĐỀ`, `MỤC` (`Phần 1`, `Phần I`, `Chủ đề 1`, `Mục 1`...); nếu vẫn không có sẽ fallback sang đoạn đầu tiên mang style `Heading 1` ngoài phần mở đầu.
+- **Chặn nhận nhầm câu văn & Mục lục gõ tay:**
+  - Không nhận nhầm câu văn nhắc tên chương trong Lời mở đầu (VD: *"Chương 1 trình bày tổng quan về đề tài."*) thành tiêu đề Chương.
+  - Mở rộng nhận diện Mục lục gõ tay dùng từ 3 dấu chấm (`...`) hoặc nhiều khoảng trắng trước số trang; bỏ kiểm tra font đối với đoạn công thức toán và Mục lục.
+- **Nâng cấp độ an toàn XML & bố cục Word:**
+  - Giữ nguyên thẻ XML inline (`w:tab`, `w:br`, `w:footnoteReference`, `w:drawing`) khi in hoa tiêu đề và dọn khoảng trắng thừa.
+  - Khi xóa dòng Enter trống thừa, tự động giữ lại đoạn chứa ngắt section (`w:sectPr`), ngắt trang cứng (`Page Break`) và thẻ trường (`w:fldChar`).
+  - Tránh chèn trùng Section Break gây trang trắng thừa; hỗ trợ xử lý chuẩn bảng có ô gộp (merged cells).
+  - Bọc an toàn từng nhóm cập nhật Mục lục/Danh mục/Header/Footer qua Word COM; hiển thị thông báo tiếng Việt rõ ràng nếu file đích đang bị khóa mở trong Microsoft Word.
+- **Trang bìa & Tự học chuẩn từ file Mẫu chính xác hơn:**
+  - Cô lập khung viền Trang bìa sang riêng Section đầu ngay cả với tiểu luận ngắn không có Lời mở đầu/Chương (và không gắn nhầm Header/số trang lên Trang bìa).
+  - Nhận diện Khoa/Viện 2 lượt để tránh từ tiếng Anh (`fit`, `feet`...) nhận nhầm Khoa CNTT/Điện; ưu tiên trang khổ đứng (Portrait) để tránh học nhầm Phụ lục bản vẽ khổ ngang; đồng bộ đầy đủ tên *Viện Khoa học Công nghệ và Quản lý Môi trường (IESEM)*.
+  - Tự động lọc ký tự cấm tên file Windows khi xuất Trang bìa độc lập và luôn dọn sạch file tạm sau khi tạo mẫu.
 
 ---
 
@@ -82,7 +104,7 @@ Mỗi Khoa/Viện tại IUH có thể quy định khác nhau một chút về l�
 
 ### Cách 2: Chạy từ mã nguồn (dành cho các bạn muốn vọc code / đóng góp)
 ```bash
-git clone <link-repo-cua-ban>
+git clone https://github.com/TraiKhoaX/iuh-word-formatter.git
 cd iuh-word-formatter
 uv venv .venv --python 3.12
 uv pip install --python .venv/Scripts/python.exe python-docx customtkinter pywin32 pillow
